@@ -299,12 +299,12 @@ management auxiliaries.
     """
     Number of transmitting bites, in current period, for migration rate update.
     """
-    n_transmitting_bites_for_migration_rate
+    n_transmitting_bites_for_migration_rate::Int
 
     """
     Number of bites total, in this period, for migration rate update.
     """
-    n_bites_for_migration_rate
+    n_bites_for_migration_rate::Int
 
     """
     Ratio between the number of infected bites and the number of total bites
