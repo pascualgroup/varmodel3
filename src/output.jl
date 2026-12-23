@@ -526,14 +526,15 @@ to_dataframe(r::InfectionRows) = DataFrame(
     gene_id = r.gene_id, group_id = r.group_id)
 
 function write_infection_df_measurement_error!(df, host, infection, s, measurement_error_A, measurement_error_BC)
-    unique_genes_A = Set()
-    unique_genes_BC = Set()
+    unique_genes_A = Set{Gene}()
+    unique_genes_BC = Set{Gene}()
     for i in 1:size(infection.genes)[2]
-        gene_group_id = s.association_genes_to_var_groups[Gene(infection.genes[:,i])]
+        gene = Gene(infection.genes[:,i])
+        gene_group_id = s.association_genes_to_var_groups[gene]
         if gene_group_id == 1 
-            push!(unique_genes_A, infection.genes[:,i])
+            push!(unique_genes_A, gene)
         else
-            push!(unique_genes_BC, infection.genes[:,i])
+            push!(unique_genes_BC, gene)
         end
     end
     num_A_detected = rand(s.rng, measurement_error_A)
@@ -561,13 +562,13 @@ function write_infection_df_measurement_error!(df, host, infection, s, measureme
 end
 
 function write_infection_df!(df, host, infection, s)
-    unique_genes = Set()
+    unique_genes = Set{Gene}()
     for i in 1:size(infection.genes)[2]
-        push!(unique_genes, infection.genes[:,i])
+        push!(unique_genes, Gene(infection.genes[:,i]))
     end
     unique_genes = collect(unique_genes)
     for i in 1:length(unique_genes)
-        gene_id = Gene(unique_genes[i])
+        gene_id = unique_genes[i]
         gene_group_id = s.association_genes_to_var_groups[gene_id]
         gene_id_rename = join(unique_genes[i], "-") 
         index = i
