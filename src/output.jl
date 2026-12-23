@@ -388,7 +388,7 @@ function write_targets(db, t, s, threshold, hosts_GI_impact, PCR_sensitivity_lev
     measurement_error_A, measurement_error_BC = get_measurement_error(threshold)
 
     # number of strains and genes for blood-stage infections
-    sampled_infections_detected = DataFrame(host_id = Int[], infection_id = Int[], strain_id = Int[], index = Int[], gene_id = String[], group_id = Int[])
+    sampled_infections_detected = InfectionRows()
     if P.generalized_immunity_detectability_on !== nothing && P.generalized_immunity_detectability_on
         if P.undersampling_of_var !== nothing && P.undersampling_of_var
             for host in sampled_hosts_infected_GI_microscopy_detected
@@ -427,6 +427,7 @@ function write_targets(db, t, s, threshold, hosts_GI_impact, PCR_sensitivity_lev
         end
     end
 
+    sampled_infections_detected = to_dataframe(sampled_infections_detected)
     sampled_infections_detected_groupA = sampled_infections_detected[isequal.(sampled_infections_detected.group_id, 1),:]
     sampled_infections_detected_groupBC = sampled_infections_detected[isequal.(sampled_infections_detected.group_id, 2),:]
 
@@ -489,6 +490,41 @@ function write_targets(db, t, s, threshold, hosts_GI_impact, PCR_sensitivity_lev
     ))
 end
 
+"""
+Column-wise accumulator for the detected-infection rows.
+
+Finding 3: these rows used to be pushed into a `DataFrame` one at a time, as
+`push!(df, [a b c d e f])`. That literal is a 1x6 `Matrix{Any}`, so every row
+allocated a matrix and boxed all six values. Appending to concretely typed
+vectors writes into existing storage instead, and the data frame is built once
+at the end from those vectors.
+"""
+struct InfectionRows
+    host_id::Vector{Int}
+    infection_id::Vector{Int}
+    strain_id::Vector{Int}
+    index::Vector{Int}
+    gene_id::Vector{String}
+    group_id::Vector{Int}
+
+    InfectionRows() = new(Int[], Int[], Int[], Int[], String[], Int[])
+end
+
+@inline function push_row!(r::InfectionRows, host_id, infection_id, strain_id, index, gene_id, group_id)
+    push!(r.host_id, host_id)
+    push!(r.infection_id, infection_id)
+    push!(r.strain_id, strain_id)
+    push!(r.index, index)
+    push!(r.gene_id, gene_id)
+    push!(r.group_id, group_id)
+    r
+end
+
+to_dataframe(r::InfectionRows) = DataFrame(
+    host_id = r.host_id, infection_id = r.infection_id,
+    strain_id = r.strain_id, index = r.index,
+    gene_id = r.gene_id, group_id = r.group_id)
+
 function write_infection_df_measurement_error!(df, host, infection, s, measurement_error_A, measurement_error_BC)
     unique_genes_A = Set()
     unique_genes_BC = Set()
@@ -509,7 +545,7 @@ function write_infection_df_measurement_error!(df, host, infection, s, measureme
     for i in 1:length(unique_genes_A_detected)
         gene_id_rename = join(unique_genes_A_detected[i], "-")
         index = i
-        push!(df, [host.id infection.id infection.strain_id index gene_id_rename gene_group_id])
+        push_row!(df, host.id, infection.id, infection.strain_id, index, gene_id_rename, gene_group_id)
     end
     num_BC_detected = rand(s.rng, measurement_error_BC)
     while num_BC_detected > length(unique_genes_BC)
@@ -520,7 +556,7 @@ function write_infection_df_measurement_error!(df, host, infection, s, measureme
     for j in 1:length(unique_genes_BC_detected)
         gene_id_rename = join(unique_genes_BC_detected[j], "-")
         index = length(unique_genes_A_detected) + j
-        push!(df, [host.id infection.id infection.strain_id index gene_id_rename gene_group_id])
+        push_row!(df, host.id, infection.id, infection.strain_id, index, gene_id_rename, gene_group_id)
     end
 end
 
@@ -535,7 +571,7 @@ function write_infection_df!(df, host, infection, s)
         gene_group_id = s.association_genes_to_var_groups[gene_id]
         gene_id_rename = join(unique_genes[i], "-") 
         index = i
-        push!(df, [host.id infection.id infection.strain_id index gene_id_rename gene_group_id])
+        push_row!(df, host.id, infection.id, infection.strain_id, index, gene_id_rename, gene_group_id)
     end
 end
 
