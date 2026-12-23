@@ -853,7 +853,7 @@ function do_switching!(t, s, stats, event_dist)
     end
     infection = host.active_infections[inf_index]
 
-    gene_expression = infection.genes[:, infection.expression_index]
+    gene_expression = gene_at(infection.genes, infection.expression_index)
     # @assert haskey(s.association_genes_to_var_groups, Gene(gene_expression))
     gene_expression_group_id = s.association_genes_to_var_groups[Gene(gene_expression)]
     p_acceptance = P.switching_rate[gene_expression_group_id]/maximum(P.switching_rate)
@@ -876,7 +876,7 @@ function do_switching!(t, s, stats, event_dist)
         Immunity only gains after the full gene finishes expression
         """
         if infection.expression_index_locus == P.n_loci
-            should_update_rates = increment_immunity!(t, s, host, infection.genes[:, infection.expression_index])
+            should_update_rates = increment_immunity!(t, s, host, gene_at(infection.genes, infection.expression_index))
         end
 
         # If we're at the end, clear the infection and return.
@@ -926,13 +926,13 @@ function advance_immune_genes!(t, s, host, inf_index)
     # Advance expression until a non-immune gene or allele is reached.
     infection = host.active_infections[inf_index]
     # If the host not immune, stop advancing.
-    should_advance = is_immune(host.immunity, infection.genes[:, infection.expression_index],infection.expression_index_locus)
+    should_advance = is_immune(host.immunity, gene_at(infection.genes, infection.expression_index), infection.expression_index_locus)
 
     should_update_rates = false
     while should_advance
         # Increment immunity level to currently expressed gene or allele.
         if infection.expression_index_locus == P.n_loci
-            should_update_rates = should_update_rates || increment_immunity!(t, s, host, infection.genes[:, infection.expression_index])
+            should_update_rates = should_update_rates || increment_immunity!(t, s, host, gene_at(infection.genes, infection.expression_index))
         end
 
         # If we're at the end, clear the infection and return.
@@ -957,7 +957,7 @@ function advance_immune_genes!(t, s, host, inf_index)
         end
     
         # If the host not immune, stop advancing.
-        should_advance = is_immune(host.immunity, infection.genes[:, infection.expression_index],infection.expression_index_locus)
+        should_advance = is_immune(host.immunity, gene_at(infection.genes, infection.expression_index), infection.expression_index_locus)
     end
     # Return whether to update immunity loss rate, and `false` to indicate that expression did not end
     (should_update_rates, false)

@@ -30,6 +30,17 @@ const ExpressionIndexLocus = UInt8
 # const ExpressionIndexLocus = Float32
 const ImmunityLevel = UInt8 # UInt16 # UInt8
 const Gene = SVector{P.n_loci, AlleleId}  # Immutable fixed-size vector
+
+"""
+Build the `Gene` in column `i` of a gene matrix without slicing it.
+
+Finding 11: `g[:, i]` on an `MMatrix` builds an `MVector`, which is mutable
+and therefore allocates. Reading the entries into a tuple and constructing
+the `SVector` directly avoids that. `Val(P.n_loci)` makes the tuple length a
+compile-time constant, so the loop is unrolled and nothing is allocated. This
+stays generic in the number of loci; it does not assume two.
+"""
+@inline gene_at(g, i) = Gene(ntuple(k -> @inbounds(g[k, i]), Val(P.n_loci)))
 const MGene = MVector{P.n_loci, AlleleId} # Mutable fixed-size vector
 
 
