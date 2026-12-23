@@ -337,6 +337,28 @@ function write_summary(db, t, s, stats)
     reset!(stats, next_datetime)
 end
 
+# Finding 2: the two JLD2 files below depend only on `threshold`, but
+# `write_targets` is called once per (threshold, PCR_sensitivity_level) pair at
+# every target time. Loading them on each call re-read the same bytes
+# hundreds of times per simulation. They are immutable once read and `rand`
+# does not mutate them, so one read per distinct threshold per run is enough.
+const MEASUREMENT_ERROR_CACHE = Dict{Int, Tuple{Any, Any}}()
+const MOI_ESTIMATION_CACHE = Dict{Int, Any}()
+
+function get_measurement_error(threshold)
+    get!(MEASUREMENT_ERROR_CACHE, Int(threshold)) do
+        f = load(P.measurement_error_file_loc * "measurement_error_" * string(threshold) * ".jld2")
+        (f["measurement_error_A"], f["measurement_error_BC"])
+    end
+end
+
+function get_p_isolateSize_given_MOI(threshold)
+    get!(MOI_ESTIMATION_CACHE, Int(threshold)) do
+        f = load(P.MOI_estimation_info_file_loc * "p_isolateSize_given_MOI_" * string(threshold) * ".jld2")
+        f["p_isolateSize_given_MOI"]
+    end
+end
+
 """
 Write output to `targets` table
 """
@@ -362,11 +384,8 @@ function write_targets(db, t, s, threshold, hosts_GI_impact, PCR_sensitivity_lev
     # prevalence
     preval = length(sampled_hosts_infected_GI_microscopy_detected)/length(sampled_hosts)
 
-    # load measurement_error_A and measurement_error_BC
-    loaded_measurement_error_file = P.measurement_error_file_loc * "measurement_error_" * string(threshold) * ".jld2"
-    loaded_measurement_error = load(loaded_measurement_error_file)
-    measurement_error_A = loaded_measurement_error["measurement_error_A"]
-    measurement_error_BC = loaded_measurement_error["measurement_error_BC"]
+    # load measurement_error_A and measurement_error_BC (cached per threshold)
+    measurement_error_A, measurement_error_BC = get_measurement_error(threshold)
 
     # number of strains and genes for blood-stage infections
     sampled_infections_detected = DataFrame(host_id = Int[], infection_id = Int[], strain_id = Int[], index = Int[], gene_id = String[], group_id = Int[])
@@ -423,10 +442,8 @@ function write_targets(db, t, s, threshold, hosts_GI_impact, PCR_sensitivity_lev
     ISIgeneA = calcInverseSimpsonIndex(sampled_infections_detected_groupA)
     ISIgeneBC = calcInverseSimpsonIndex(sampled_infections_detected_groupBC)
     
-    # load information required for MOI estimation
-    loaded_MOI_estimation_info_file = P.MOI_estimation_info_file_loc * "p_isolateSize_given_MOI_" * string(threshold) * ".jld2"
-    loaded_MOI_estimation_info = load(loaded_MOI_estimation_info_file)
-    p_isolateSize_given_MOI = loaded_MOI_estimation_info["p_isolateSize_given_MOI"]
+    # load information required for MOI estimation (cached per threshold)
+    p_isolateSize_given_MOI = get_p_isolateSize_given_MOI(threshold)
 
     MOI = DataFrame(HostID = Int[], MOI = Int[], Prob = Float64[])
     for host in sampled_hosts_infected_GI_microscopy_detected
