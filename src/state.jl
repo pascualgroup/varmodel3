@@ -150,10 +150,10 @@ Infection arrays are dynamically sized but currently limited to
     # t_death::Float64
 
     "Infections in liver stage, not yet activated."
-    liver_infections::Array{Infection}
+    liver_infections::Vector{Infection}
 
     "Actively expressed infections."
-    active_infections::Array{Infection}
+    active_infections::Vector{Infection}
 
     "Counts of finished infections for the host."
     n_cleared_infections::UInt32
@@ -202,7 +202,7 @@ management auxiliaries.
     Size currently does not change. When a host dies/is reborn, its struct
     is re-used.
     """
-    hosts::Array{Host}
+    hosts::Vector{Host}
 
     "Number of alleles for each locus (epitope)"
     n_alleles::MVector{P.n_loci, AlleleId}
@@ -288,13 +288,13 @@ management auxiliaries.
 
     Used to prevent allocation of new infections.
     """
-    old_infections::Array{Infection}
+    old_infections::Vector{Infection}
 
     "Number of cleared infections."
     n_cleared_infections::Int
 
     ""
-    durations::Array{InfectionDuration}
+    durations::Vector{InfectionDuration}
 
     """
     Number of transmitting bites, in current period, for migration rate update.
