@@ -273,7 +273,7 @@ function write_output!(db, t, s, stats)
         
         if (P.calc_targets !== nothing && P.calc_targets && t in P.calc_targets_times) || (P.output_host_samples !== nothing && P.output_host_samples && t in P.host_sampling_times)
             # Sample `host_sample_size` hosts randomly (without replacement).
-            sampled_hosts = sample(s.hosts, P.host_sample_size, replace = false)
+            sampled_hosts = sample(s.rng, s.hosts, P.host_sample_size, replace = false)
         
             if P.calc_targets !== nothing && P.calc_targets && t in P.calc_targets_times
                 for threshold in P.thresholds
@@ -487,7 +487,7 @@ function write_infection_df_measurement_error!(df, host, infection, s, measureme
     while num_A_detected > length(unique_genes_A)
         num_A_detected = rand(s.rng, measurement_error_A)
     end 
-    unique_genes_A_detected = sample(collect(unique_genes_A), num_A_detected, replace = false)
+    unique_genes_A_detected = sample(s.rng, collect(unique_genes_A), num_A_detected, replace = false)
     gene_group_id = 1
     for i in 1:length(unique_genes_A_detected)
         gene_id_rename = join(unique_genes_A_detected[i], "-")
@@ -498,7 +498,7 @@ function write_infection_df_measurement_error!(df, host, infection, s, measureme
     while num_BC_detected > length(unique_genes_BC)
         num_BC_detected = rand(s.rng, measurement_error_BC)
     end 
-    unique_genes_BC_detected = sample(collect(unique_genes_BC), num_BC_detected, replace = false)
+    unique_genes_BC_detected = sample(s.rng, collect(unique_genes_BC), num_BC_detected, replace = false)
     gene_group_id = 2
     for j in 1:length(unique_genes_BC_detected)
         gene_id_rename = join(unique_genes_BC_detected[j], "-")
