@@ -221,36 +221,36 @@ end
 
 # Remove extinct genes from the association of gene to group_id dictionary.
 function recompute_gene_group_id_association!(s)
-    liver_infection_genes = Set()
-    active_infection_genes = Set()
+    # One typed set, filled directly, instead of three untyped sets unioned.
+    genes_circulating = Set{Gene}()
     for host in s.hosts
         for liver_infection in host.liver_infections
             for i in 1:size(liver_infection.genes)[2]
-                gene_temp_alleles = liver_infection.genes[:,i]
-                gene_temp = Gene(gene_temp_alleles)
-                push!(liver_infection_genes, gene_temp)
+                push!(genes_circulating, Gene(liver_infection.genes[:,i]))
             end
         end
-        
+
         for active_infection in host.active_infections
             for i in 1:size(active_infection.genes)[2]
-                gene_temp_alleles = active_infection.genes[:,i]
-                gene_temp = Gene(gene_temp_alleles)
-                push!(active_infection_genes, gene_temp)
+                push!(genes_circulating, Gene(active_infection.genes[:,i]))
             end
         end
     end
-    pool_genes = Set()
     for i in 1:size(s.gene_pool)[2]
-        gene_temp_alleles = s.gene_pool[:, i]
-        gene_temp = Gene(gene_temp_alleles)
-        push!(pool_genes, gene_temp)
+        push!(genes_circulating, Gene(s.gene_pool[:, i]))
     end
-    genes_circulating = union(liver_infection_genes, active_infection_genes, pool_genes)
-    genes_in_dictionary = collect(keys(s.association_genes_to_var_groups))
-    genes_extinct = setdiff(genes_in_dictionary, genes_circulating)
-    
-    for gene_extinct in genes_extinct 
+
+    # Collect the extinct keys in one pass instead of materialising every key
+    # and calling setdiff. Deleting while iterating a Dict is not allowed, so
+    # the keys to drop are gathered first.
+    genes_extinct = Gene[]
+    for gene in keys(s.association_genes_to_var_groups)
+        if !(gene in genes_circulating)
+            push!(genes_extinct, gene)
+        end
+    end
+
+    for gene_extinct in genes_extinct
         delete!(s.association_genes_to_var_groups, gene_extinct)
     end
 end
