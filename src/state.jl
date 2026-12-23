@@ -44,13 +44,56 @@ stays generic in the number of loci; it does not assume two.
 const MGene = MVector{P.n_loci, AlleleId} # Mutable fixed-size vector
 
 
+"""
+Immunity at a single locus, held as two parallel vectors kept sorted by allele
+id: `levels[i]` is the immunity level for `alleles[i]`.
+
+This replaces a `Dict{AlleleId, ImmunityLevel}`. Two things motivated the
+change. Keeping the entries dense makes "the nth entry" an O(1) index instead
+of a walk over a hash table's slots, which is what the immunity-loss event
+needs. Keeping them sorted lets a lookup by allele id use binary search over
+contiguous memory. The payload is three bytes per entry; this layout stores it
+in about five, where the dictionary needed about thirteen.
+"""
+struct LocusImmunity
+    alleles::Vector{AlleleId}
+    levels::Vector{ImmunityLevel}
+
+    LocusImmunity() = new(AlleleId[], ImmunityLevel[])
+end
+
+length(li::LocusImmunity) = length(li.alleles)
+empty!(li::LocusImmunity) = (empty!(li.alleles); empty!(li.levels); li)
+
+"""
+Index of `allele_id` in `li.alleles`, or minus the position it would be
+inserted at if it is absent. `li.alleles` is sorted, so this is a binary
+search. A positive return means present; a negative return means absent.
+"""
+@inline function locus_find(li::LocusImmunity, allele_id)
+    lo = 1
+    hi = length(li.alleles)
+    @inbounds while lo <= hi
+        mid = (lo + hi) >>> 1
+        v = li.alleles[mid]
+        if v == allele_id
+            return mid
+        elseif v < allele_id
+            lo = mid + 1
+        else
+            hi = mid - 1
+        end
+    end
+    -lo
+end
+
 struct ImmuneHistory
-    vd::Vector{Dict{AlleleId, ImmunityLevel}}
+    vd::Vector{LocusImmunity}
 
     function ImmuneHistory()
-        vd = Vector{Dict{AlleleId, ImmunityLevel}}()
+        vd = Vector{LocusImmunity}()
         for locus in 1:P.n_loci
-            push!(vd, Dict{AlleleId, ImmunityLevel}())
+            push!(vd, LocusImmunity())
         end
         new(vd)
     end

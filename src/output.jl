@@ -691,9 +691,9 @@ Write immunity.
 """
 function write_immunity(db, t, host)
     for locus in 1:P.n_loci
-        d = host.immunity.vd[locus]
-        for (key, value) in d
-            execute(db.sampled_immunity, (t, Int64(host.id), Int64(locus), Int64(key), Int64(value)))
+        li = host.immunity.vd[locus]
+        for i in 1:length(li.alleles)
+            execute(db.sampled_immunity, (t, Int64(host.id), Int64(locus), Int64(li.alleles[i]), Int64(li.levels[i])))
         end
     end
 end

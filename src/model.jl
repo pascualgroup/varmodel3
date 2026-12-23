@@ -1346,9 +1346,16 @@ end
 function increment_immunity!(ih::ImmuneHistory, gene)
     # Increment immunity at each locus.
     for (locus, allele_id) in enumerate(gene)
-        old_level = get(ih.vd[locus], allele_id, ImmunityLevel(0))
-        if old_level < typemax(ImmunityLevel)
-            ih.vd[locus][allele_id] = old_level + 1
+        li = ih.vd[locus]
+        i = locus_find(li, allele_id)
+        if i > 0
+            @inbounds if li.levels[i] < typemax(ImmunityLevel)
+                li.levels[i] += 1
+            end
+        else
+            j = -i
+            insert!(li.alleles, j, allele_id)
+            insert!(li.levels, j, ImmunityLevel(1))
         end
     end
 end
@@ -1357,7 +1364,7 @@ function decrement_immunity_at_sampled_index!(ih::ImmuneHistory, index)
     cur_index = index
     for locus in 1:P.n_loci
         if cur_index <= length(ih.vd[locus])
-            allele_id = get_key_by_iteration_order(ih.vd[locus], cur_index)
+            allele_id = @inbounds ih.vd[locus].alleles[cur_index]
             decrement_immunity!(ih, Locus(locus), allele_id)
             break
         else
@@ -1367,26 +1374,32 @@ function decrement_immunity_at_sampled_index!(ih::ImmuneHistory, index)
 end
 
 function decrement_immunity!(ih::ImmuneHistory, locus::Locus, allele_id::AlleleId)
-    # Get old immunity level from immunity dict.
-    old_level = ih.vd[locus][allele_id]
+    li = ih.vd[locus]
+    i = locus_find(li, allele_id)
+    # The only caller reads allele_id straight out of li.alleles, so this
+    # cannot fire. It is here because the code runs under --check-bounds=no,
+    # where a negative index would corrupt memory instead of raising. The old
+    # Dict version raised KeyError in this situation; so does this.
+    i > 0 || throw(KeyError(allele_id))
 
-    # Decrement immunity, removing it entirely if we reach 0.
-    if old_level == 1
-        delete!(ih.vd[locus], allele_id)
+    # Decrement immunity, removing the entry entirely if we reach 0.
+    @inbounds if li.levels[i] == 1
+        deleteat!(li.alleles, i)
+        deleteat!(li.levels, i)
     else
-        ih.vd[locus][allele_id] -= 1
+        li.levels[i] -= 1
     end
 end
 
 function is_immune(ih::ImmuneHistory, gene, loc)
     if P.whole_gene_immune
         for (locus, allele_id) in enumerate(gene)
-            if get(ih.vd[locus], allele_id, 0) == 0
+            if locus_find(ih.vd[locus], allele_id) < 0
                 return false
             end
         end
     else
-        if get(ih.vd[loc], gene[loc], 0) == 0
+        if locus_find(ih.vd[loc], gene[loc]) < 0
             return false
         end
     end
