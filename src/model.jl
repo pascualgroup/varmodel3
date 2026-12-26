@@ -221,36 +221,36 @@ end
 
 # Remove extinct genes from the association of gene to group_id dictionary.
 function recompute_gene_group_id_association!(s)
-    liver_infection_genes = Set()
-    active_infection_genes = Set()
+    # One typed set, filled directly, instead of three untyped sets unioned.
+    genes_circulating = Set{Gene}()
     for host in s.hosts
         for liver_infection in host.liver_infections
             for i in 1:size(liver_infection.genes)[2]
-                gene_temp_alleles = liver_infection.genes[:,i]
-                gene_temp = Gene(gene_temp_alleles)
-                push!(liver_infection_genes, gene_temp)
+                push!(genes_circulating, Gene(liver_infection.genes[:,i]))
             end
         end
-        
+
         for active_infection in host.active_infections
             for i in 1:size(active_infection.genes)[2]
-                gene_temp_alleles = active_infection.genes[:,i]
-                gene_temp = Gene(gene_temp_alleles)
-                push!(active_infection_genes, gene_temp)
+                push!(genes_circulating, Gene(active_infection.genes[:,i]))
             end
         end
     end
-    pool_genes = Set()
     for i in 1:size(s.gene_pool)[2]
-        gene_temp_alleles = s.gene_pool[:, i]
-        gene_temp = Gene(gene_temp_alleles)
-        push!(pool_genes, gene_temp)
+        push!(genes_circulating, Gene(s.gene_pool[:, i]))
     end
-    genes_circulating = union(liver_infection_genes, active_infection_genes, pool_genes)
-    genes_in_dictionary = collect(keys(s.association_genes_to_var_groups))
-    genes_extinct = setdiff(genes_in_dictionary, genes_circulating)
-    
-    for gene_extinct in genes_extinct 
+
+    # Collect the extinct keys in one pass instead of materialising every key
+    # and calling setdiff. Deleting while iterating a Dict is not allowed, so
+    # the keys to drop are gathered first.
+    genes_extinct = Gene[]
+    for gene in keys(s.association_genes_to_var_groups)
+        if !(gene in genes_circulating)
+            push!(genes_extinct, gene)
+        end
+    end
+
+    for gene_extinct in genes_extinct
         delete!(s.association_genes_to_var_groups, gene_extinct)
     end
 end
@@ -853,7 +853,7 @@ function do_switching!(t, s, stats, event_dist)
     end
     infection = host.active_infections[inf_index]
 
-    gene_expression = infection.genes[:, infection.expression_index]
+    gene_expression = gene_at(infection.genes, infection.expression_index)
     # @assert haskey(s.association_genes_to_var_groups, Gene(gene_expression))
     gene_expression_group_id = s.association_genes_to_var_groups[Gene(gene_expression)]
     p_acceptance = P.switching_rate[gene_expression_group_id]/maximum(P.switching_rate)
@@ -876,7 +876,7 @@ function do_switching!(t, s, stats, event_dist)
         Immunity only gains after the full gene finishes expression
         """
         if infection.expression_index_locus == P.n_loci
-            should_update_rates = increment_immunity!(t, s, host, infection.genes[:, infection.expression_index])
+            should_update_rates = increment_immunity!(t, s, host, gene_at(infection.genes, infection.expression_index))
         end
 
         # If we're at the end, clear the infection and return.
@@ -926,13 +926,13 @@ function advance_immune_genes!(t, s, host, inf_index)
     # Advance expression until a non-immune gene or allele is reached.
     infection = host.active_infections[inf_index]
     # If the host not immune, stop advancing.
-    should_advance = is_immune(host.immunity, infection.genes[:, infection.expression_index],infection.expression_index_locus)
+    should_advance = is_immune(host.immunity, gene_at(infection.genes, infection.expression_index), infection.expression_index_locus)
 
     should_update_rates = false
     while should_advance
         # Increment immunity level to currently expressed gene or allele.
         if infection.expression_index_locus == P.n_loci
-            should_update_rates = should_update_rates || increment_immunity!(t, s, host, infection.genes[:, infection.expression_index])
+            should_update_rates = should_update_rates || increment_immunity!(t, s, host, gene_at(infection.genes, infection.expression_index))
         end
 
         # If we're at the end, clear the infection and return.
@@ -957,7 +957,7 @@ function advance_immune_genes!(t, s, host, inf_index)
         end
     
         # If the host not immune, stop advancing.
-        should_advance = is_immune(host.immunity, infection.genes[:, infection.expression_index],infection.expression_index_locus)
+        should_advance = is_immune(host.immunity, gene_at(infection.genes, infection.expression_index), infection.expression_index_locus)
     end
     # Return whether to update immunity loss rate, and `false` to indicate that expression did not end
     (should_update_rates, false)
@@ -1346,9 +1346,16 @@ end
 function increment_immunity!(ih::ImmuneHistory, gene)
     # Increment immunity at each locus.
     for (locus, allele_id) in enumerate(gene)
-        old_level = get(ih.vd[locus], allele_id, ImmunityLevel(0))
-        if old_level < typemax(ImmunityLevel)
-            ih.vd[locus][allele_id] = old_level + 1
+        li = ih.vd[locus]
+        i = locus_find(li, allele_id)
+        if i > 0
+            @inbounds if li.levels[i] < typemax(ImmunityLevel)
+                li.levels[i] += 1
+            end
+        else
+            j = -i
+            insert!(li.alleles, j, allele_id)
+            insert!(li.levels, j, ImmunityLevel(1))
         end
     end
 end
@@ -1357,7 +1364,7 @@ function decrement_immunity_at_sampled_index!(ih::ImmuneHistory, index)
     cur_index = index
     for locus in 1:P.n_loci
         if cur_index <= length(ih.vd[locus])
-            allele_id = get_key_by_iteration_order(ih.vd[locus], cur_index)
+            allele_id = @inbounds ih.vd[locus].alleles[cur_index]
             decrement_immunity!(ih, Locus(locus), allele_id)
             break
         else
@@ -1367,26 +1374,32 @@ function decrement_immunity_at_sampled_index!(ih::ImmuneHistory, index)
 end
 
 function decrement_immunity!(ih::ImmuneHistory, locus::Locus, allele_id::AlleleId)
-    # Get old immunity level from immunity dict.
-    old_level = ih.vd[locus][allele_id]
+    li = ih.vd[locus]
+    i = locus_find(li, allele_id)
+    # The only caller reads allele_id straight out of li.alleles, so this
+    # cannot fire. It is here because the code runs under --check-bounds=no,
+    # where a negative index would corrupt memory instead of raising. The old
+    # Dict version raised KeyError in this situation; so does this.
+    i > 0 || throw(KeyError(allele_id))
 
-    # Decrement immunity, removing it entirely if we reach 0.
-    if old_level == 1
-        delete!(ih.vd[locus], allele_id)
+    # Decrement immunity, removing the entry entirely if we reach 0.
+    @inbounds if li.levels[i] == 1
+        deleteat!(li.alleles, i)
+        deleteat!(li.levels, i)
     else
-        ih.vd[locus][allele_id] -= 1
+        li.levels[i] -= 1
     end
 end
 
 function is_immune(ih::ImmuneHistory, gene, loc)
     if P.whole_gene_immune
         for (locus, allele_id) in enumerate(gene)
-            if get(ih.vd[locus], allele_id, 0) == 0
+            if locus_find(ih.vd[locus], allele_id) < 0
                 return false
             end
         end
     else
-        if get(ih.vd[loc], gene[loc], 0) == 0
+        if locus_find(ih.vd[loc], gene[loc]) < 0
             return false
         end
     end

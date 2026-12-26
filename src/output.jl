@@ -273,7 +273,7 @@ function write_output!(db, t, s, stats)
         
         if (P.calc_targets !== nothing && P.calc_targets && t in P.calc_targets_times) || (P.output_host_samples !== nothing && P.output_host_samples && t in P.host_sampling_times)
             # Sample `host_sample_size` hosts randomly (without replacement).
-            sampled_hosts = sample(s.hosts, P.host_sample_size, replace = false)
+            sampled_hosts = sample(s.rng, s.hosts, P.host_sample_size, replace = false)
         
             if P.calc_targets !== nothing && P.calc_targets && t in P.calc_targets_times
                 for threshold in P.thresholds
@@ -337,6 +337,28 @@ function write_summary(db, t, s, stats)
     reset!(stats, next_datetime)
 end
 
+# Finding 2: the two JLD2 files below depend only on `threshold`, but
+# `write_targets` is called once per (threshold, PCR_sensitivity_level) pair at
+# every target time. Loading them on each call re-read the same bytes
+# hundreds of times per simulation. They are immutable once read and `rand`
+# does not mutate them, so one read per distinct threshold per run is enough.
+const MEASUREMENT_ERROR_CACHE = Dict{Int, Tuple{Any, Any}}()
+const MOI_ESTIMATION_CACHE = Dict{Int, Any}()
+
+function get_measurement_error(threshold)
+    get!(MEASUREMENT_ERROR_CACHE, Int(threshold)) do
+        f = load(P.measurement_error_file_loc * "measurement_error_" * string(threshold) * ".jld2")
+        (f["measurement_error_A"], f["measurement_error_BC"])
+    end
+end
+
+function get_p_isolateSize_given_MOI(threshold)
+    get!(MOI_ESTIMATION_CACHE, Int(threshold)) do
+        f = load(P.MOI_estimation_info_file_loc * "p_isolateSize_given_MOI_" * string(threshold) * ".jld2")
+        f["p_isolateSize_given_MOI"]
+    end
+end
+
 """
 Write output to `targets` table
 """
@@ -362,14 +384,11 @@ function write_targets(db, t, s, threshold, hosts_GI_impact, PCR_sensitivity_lev
     # prevalence
     preval = length(sampled_hosts_infected_GI_microscopy_detected)/length(sampled_hosts)
 
-    # load measurement_error_A and measurement_error_BC
-    loaded_measurement_error_file = P.measurement_error_file_loc * "measurement_error_" * string(threshold) * ".jld2"
-    loaded_measurement_error = load(loaded_measurement_error_file)
-    measurement_error_A = loaded_measurement_error["measurement_error_A"]
-    measurement_error_BC = loaded_measurement_error["measurement_error_BC"]
+    # load measurement_error_A and measurement_error_BC (cached per threshold)
+    measurement_error_A, measurement_error_BC = get_measurement_error(threshold)
 
     # number of strains and genes for blood-stage infections
-    sampled_infections_detected = DataFrame(host_id = Int[], infection_id = Int[], strain_id = Int[], index = Int[], gene_id = String[], group_id = Int[])
+    sampled_infections_detected = InfectionRows()
     if P.generalized_immunity_detectability_on !== nothing && P.generalized_immunity_detectability_on
         if P.undersampling_of_var !== nothing && P.undersampling_of_var
             for host in sampled_hosts_infected_GI_microscopy_detected
@@ -408,6 +427,7 @@ function write_targets(db, t, s, threshold, hosts_GI_impact, PCR_sensitivity_lev
         end
     end
 
+    sampled_infections_detected = to_dataframe(sampled_infections_detected)
     sampled_infections_detected_groupA = sampled_infections_detected[isequal.(sampled_infections_detected.group_id, 1),:]
     sampled_infections_detected_groupBC = sampled_infections_detected[isequal.(sampled_infections_detected.group_id, 2),:]
 
@@ -423,10 +443,8 @@ function write_targets(db, t, s, threshold, hosts_GI_impact, PCR_sensitivity_lev
     ISIgeneA = calcInverseSimpsonIndex(sampled_infections_detected_groupA)
     ISIgeneBC = calcInverseSimpsonIndex(sampled_infections_detected_groupBC)
     
-    # load information required for MOI estimation
-    loaded_MOI_estimation_info_file = P.MOI_estimation_info_file_loc * "p_isolateSize_given_MOI_" * string(threshold) * ".jld2"
-    loaded_MOI_estimation_info = load(loaded_MOI_estimation_info_file)
-    p_isolateSize_given_MOI = loaded_MOI_estimation_info["p_isolateSize_given_MOI"]
+    # load information required for MOI estimation (cached per threshold)
+    p_isolateSize_given_MOI = get_p_isolateSize_given_MOI(threshold)
 
     MOI = DataFrame(HostID = Int[], MOI = Int[], Prob = Float64[])
     for host in sampled_hosts_infected_GI_microscopy_detected
@@ -472,53 +490,89 @@ function write_targets(db, t, s, threshold, hosts_GI_impact, PCR_sensitivity_lev
     ))
 end
 
+"""
+Column-wise accumulator for the detected-infection rows.
+
+Finding 3: these rows used to be pushed into a `DataFrame` one at a time, as
+`push!(df, [a b c d e f])`. That literal is a 1x6 `Matrix{Any}`, so every row
+allocated a matrix and boxed all six values. Appending to concretely typed
+vectors writes into existing storage instead, and the data frame is built once
+at the end from those vectors.
+"""
+struct InfectionRows
+    host_id::Vector{Int}
+    infection_id::Vector{Int}
+    strain_id::Vector{Int}
+    index::Vector{Int}
+    gene_id::Vector{String}
+    group_id::Vector{Int}
+
+    InfectionRows() = new(Int[], Int[], Int[], Int[], String[], Int[])
+end
+
+@inline function push_row!(r::InfectionRows, host_id, infection_id, strain_id, index, gene_id, group_id)
+    push!(r.host_id, host_id)
+    push!(r.infection_id, infection_id)
+    push!(r.strain_id, strain_id)
+    push!(r.index, index)
+    push!(r.gene_id, gene_id)
+    push!(r.group_id, group_id)
+    r
+end
+
+to_dataframe(r::InfectionRows) = DataFrame(
+    host_id = r.host_id, infection_id = r.infection_id,
+    strain_id = r.strain_id, index = r.index,
+    gene_id = r.gene_id, group_id = r.group_id)
+
 function write_infection_df_measurement_error!(df, host, infection, s, measurement_error_A, measurement_error_BC)
-    unique_genes_A = Set()
-    unique_genes_BC = Set()
+    unique_genes_A = Set{Gene}()
+    unique_genes_BC = Set{Gene}()
     for i in 1:size(infection.genes)[2]
-        gene_group_id = s.association_genes_to_var_groups[Gene(infection.genes[:,i])]
+        gene = Gene(infection.genes[:,i])
+        gene_group_id = s.association_genes_to_var_groups[gene]
         if gene_group_id == 1 
-            push!(unique_genes_A, infection.genes[:,i])
+            push!(unique_genes_A, gene)
         else
-            push!(unique_genes_BC, infection.genes[:,i])
+            push!(unique_genes_BC, gene)
         end
     end
     num_A_detected = rand(s.rng, measurement_error_A)
     while num_A_detected > length(unique_genes_A)
         num_A_detected = rand(s.rng, measurement_error_A)
     end 
-    unique_genes_A_detected = sample(collect(unique_genes_A), num_A_detected, replace = false)
+    unique_genes_A_detected = sample(s.rng, collect(unique_genes_A), num_A_detected, replace = false)
     gene_group_id = 1
     for i in 1:length(unique_genes_A_detected)
         gene_id_rename = join(unique_genes_A_detected[i], "-")
         index = i
-        push!(df, [host.id infection.id infection.strain_id index gene_id_rename gene_group_id])
+        push_row!(df, host.id, infection.id, infection.strain_id, index, gene_id_rename, gene_group_id)
     end
     num_BC_detected = rand(s.rng, measurement_error_BC)
     while num_BC_detected > length(unique_genes_BC)
         num_BC_detected = rand(s.rng, measurement_error_BC)
     end 
-    unique_genes_BC_detected = sample(collect(unique_genes_BC), num_BC_detected, replace = false)
+    unique_genes_BC_detected = sample(s.rng, collect(unique_genes_BC), num_BC_detected, replace = false)
     gene_group_id = 2
     for j in 1:length(unique_genes_BC_detected)
         gene_id_rename = join(unique_genes_BC_detected[j], "-")
         index = length(unique_genes_A_detected) + j
-        push!(df, [host.id infection.id infection.strain_id index gene_id_rename gene_group_id])
+        push_row!(df, host.id, infection.id, infection.strain_id, index, gene_id_rename, gene_group_id)
     end
 end
 
 function write_infection_df!(df, host, infection, s)
-    unique_genes = Set()
+    unique_genes = Set{Gene}()
     for i in 1:size(infection.genes)[2]
-        push!(unique_genes, infection.genes[:,i])
+        push!(unique_genes, Gene(infection.genes[:,i]))
     end
     unique_genes = collect(unique_genes)
     for i in 1:length(unique_genes)
-        gene_id = Gene(unique_genes[i])
+        gene_id = unique_genes[i]
         gene_group_id = s.association_genes_to_var_groups[gene_id]
         gene_id_rename = join(unique_genes[i], "-") 
         index = i
-        push!(df, [host.id infection.id infection.strain_id index gene_id_rename gene_group_id])
+        push_row!(df, host.id, infection.id, infection.strain_id, index, gene_id_rename, gene_group_id)
     end
 end
 
@@ -637,9 +691,9 @@ Write immunity.
 """
 function write_immunity(db, t, host)
     for locus in 1:P.n_loci
-        d = host.immunity.vd[locus]
-        for (key, value) in d
-            execute(db.sampled_immunity, (t, Int64(host.id), Int64(locus), Int64(key), Int64(value)))
+        li = host.immunity.vd[locus]
+        for i in 1:length(li.alleles)
+            execute(db.sampled_immunity, (t, Int64(host.id), Int64(locus), Int64(li.alleles[i]), Int64(li.levels[i])))
         end
     end
 end
